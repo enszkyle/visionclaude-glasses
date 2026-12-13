@@ -1,0 +1,95 @@
+# Place in your own copy of nathanbolda/visionclaude-glasses at
+# .github/workflows/visionclaude-ios.yml on the default branch.
+# Manual, unsigned, Bluetooth-only build. No Apple password or keys.
+# Draft based on fork 56fa454. Re-sign the IPA locally before installation.
+name: VisionClaude iPhone (unsigned)
+on:
+  workflow_dispatch:
+    inputs:
+      team_id:
+        description: 'Apple Team ID (10 characters). Leave blank for a compile check only.'
+        type: string
+        required: false
+        default: ''
+      bundle_id:
+        description: 'Stable unique reverse-DNS app ID for your own build'
+        type: string
+        required: true
+        default: 'com.kyleensz.visionclaude'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      TEAM: ${{ inputs.team_id }}
+      BUNDLE: ${{ inputs.bundle_id }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    defaults:
+      run:
+        working-directory: ClaudeVision/ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check inputs and choose Xcode
+        run: |
+          set -euo pipefail
+          [[ -z "$TEAM" || "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "Invalid Team ID"; exit 1; }
+          [[ "$BUNDLE" =~ ^[a-zA-Z][a-zA-Z0-9-]*(\.[a-zA-Z][a-zA-Z0-9-]*){2,}$ ]] || { echo "Invalid bundle ID"; exit 1; }
+          for app in /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app /Applications/Xcode_26.6.app; do
+            if [[ -d "$app/Contents/Developer" ]]; then
+              export DEVELOPER_DIR="$app/Contents/Developer"
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+          xcodebuild -version
+          xcodebuild -version | awk 'NR == 1 {split($2,v,"."); if (v[1]+0 < 26 || (v[1]+0 == 26 && v[2]+0 < 4)) exit 1}'
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen --version
+          test -f project.yml
+          if [[ -z "$TEAM" ]]; then echo "::warning::Compile check only. Run again with the signing Team ID for Meta registration."; fi
+      - name: Generate and build an unsigned device app
+        run: |
+          set -euo pipefail
+          printf 'DEVELOPMENT_TEAM = %s\nPRODUCT_BUNDLE_IDENTIFIER = %s\nVC_WIFI_STREAMING = NO\n' "$TEAM" "$BUNDLE" > Config/Local.xcconfig
+          xcodegen generate
+          xcodebuild -project ClaudeVision.xcodeproj -scheme ClaudeVision \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/vc-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Check the compiled app and package it
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/vc-build/Build/Products/Release-iphoneos/ClaudeVision.app"
+          test -f "$APP/ClaudeVision"
+          python3 - "$APP/Info.plist" <<'PY'
+          import os, plistlib, sys
+          with open(sys.argv[1], 'rb') as f:
+              p = plistlib.load(f)
+          m = p['MWDAT']
+          assert p['CFBundleIdentifier'] == os.environ['BUNDLE']
+          assert m.get('TeamID', '') == os.environ['TEAM']
+          assert str(m['MetaAppID']) == '0' and m['AppLinkURLScheme'] == 'claudevision://'
+          assert p['VCWiFiStreaming'] == 'NO'
+          assert 'com.meta.ar.wearable' in p['UISupportedExternalAccessoryProtocols']
+          assert 'audio' in p['UIBackgroundModes']
+          print('Verified pre-signing build settings. Signer changes still require a device test.')
+          PY
+          mkdir -p "$RUNNER_TEMP/pack/Payload"
+          ditto "$APP" "$RUNNER_TEMP/pack/Payload/ClaudeVision.app"
+          cd "$RUNNER_TEMP/pack"
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/VisionClaude-Bluetooth-unsigned.ipa" Payload
+          /usr/bin/unzip -tq "$GITHUB_WORKSPACE/VisionClaude-Bluetooth-unsigned.ipa"
+      - uses: actions/upload-artifact@v7
+        if: ${{ inputs.team_id != '' }}
+        with:
+          name: VisionClaude-unsigned
+          path: VisionClaude-Bluetooth-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 2
