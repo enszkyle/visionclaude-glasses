@@ -87,7 +87,6 @@ jobs:
           /usr/bin/zip -qry "$GITHUB_WORKSPACE/VisionClaude-Bluetooth-unsigned.ipa" Payload
           /usr/bin/unzip -tq "$GITHUB_WORKSPACE/VisionClaude-Bluetooth-unsigned.ipa"
       - uses: actions/upload-artifact@v7
-        if: ${{ inputs.team_id != '' }}
         with:
           name: VisionClaude-unsigned
           path: VisionClaude-Bluetooth-unsigned.ipa
